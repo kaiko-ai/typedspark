@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
-from typing import TYPE_CHECKING, Type, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Annotated, Type, get_args, get_origin, get_type_hints
 
+from typedspark._core.column_meta import ColumnMeta
 from typedspark._core.datatypes import DayTimeIntervalType, StructType, TypedSparkDataType
 from typedspark._core.literaltype import IntervalType, LiteralType
 from typedspark._schema.get_schema_imports import get_schema_imports
@@ -71,7 +73,9 @@ def _add_lines_with_typehint(include_documentation, schema):
         typehint, comment = _create_typehint_and_comment(col_type)
 
         if include_documentation:
-            lines += f'    {col_name}: Annotated[{typehint}, ColumnMeta(comment="{comment}")]\n'
+            # json.dumps() gives a double-quoted literal, with quotes and newlines escaped
+            literal = json.dumps(comment, ensure_ascii=False)
+            lines += f"    {col_name}: Annotated[{typehint}, ColumnMeta(comment={literal})]\n"
         else:
             lines += f"    {col_name}: {typehint}\n"
     return lines
@@ -79,6 +83,7 @@ def _add_lines_with_typehint(include_documentation, schema):
 
 def _create_typehint_and_comment(col_type) -> list[str]:
     """Create a typehint and comment for a given column."""
+    col_type, comment = _extract_comment(col_type)
     typehint = (
         str(col_type)
         .replace("typedspark._core.column.", "")
@@ -88,21 +93,27 @@ def _create_typehint_and_comment(col_type) -> list[str]:
         .replace("typing.", "")
         .replace("abc.", "")
     )
-    typehint, comment = _extract_comment(typehint)
     typehint = _replace_literals(
         typehint, replace_literals_in=DayTimeIntervalType, replace_literals_by=IntervalType
     )
     return [typehint, comment]
 
 
-def _extract_comment(typehint: str) -> tuple[str, str]:
-    """Extract the comment from a typehint."""
-    comment = ""
-    if "Annotated" in typehint:
-        match = re.search(r"Annotated\[(.*), '(.*)'\]", typehint)
-        if match is not None:
-            typehint, comment = match.groups()
-    return typehint, comment
+def _extract_comment(col_type) -> tuple:
+    """Split ``Annotated[Column[...], ...]`` into ``Column[...]`` and its comment.
+
+    The comment is either in a ``ColumnMeta`` or a plain string.
+    """
+    if get_origin(col_type) is not Annotated:
+        return col_type, ""
+
+    column, *annotations = get_args(col_type)
+    for annotation in annotations:
+        comment = annotation.comment if isinstance(annotation, ColumnMeta) else annotation
+        if isinstance(comment, str):
+            return column, comment
+
+    return column, ""
 
 
 def _replace_literals(
